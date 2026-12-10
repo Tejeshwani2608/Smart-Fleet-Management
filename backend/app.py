@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 from config import Config
@@ -69,9 +69,9 @@ def add_vehicle():
         return jsonify({"error": "vehicle_number is required"}), 400
     if Vehicle.query.filter_by(vehicle_number=number).first():
         return jsonify({"error": "Vehicle already exists"}), 409
-    v = Vehicle(vehicle_number=number,
-                vehicle_type=data.get("vehicle_type", "Truck"),
-                driver_name=data.get("driver_name", "Unassigned"))
+    v = Vehicle(vehicle_number=number[:30],
+                vehicle_type=(str(data.get("vehicle_type") or "Truck").strip() or "Truck")[:40],
+                driver_name=(str(data.get("driver_name") or "").strip() or "Unassigned")[:100])
     db.session.add(v)
     db.session.commit()
     return jsonify({"id": v.id, "vehicle_number": v.vehicle_number}), 201
@@ -124,8 +124,8 @@ def get_readings():
 
 @app.get("/api/alerts")
 def get_alerts():
-    rows = Alert.query.order_by(Alert.created_at.desc()).limit(100).all()
-    return jsonify([{"id": a.id, "vehicle_number": a.vehicle.vehicle_number,
+    rows = Alert.query.order_by(Alert.created_at.desc()).limit(200).all()
+    return jsonify([{"id": a.id, "vehicle_id": a.vehicle_id, "vehicle_number": a.vehicle.vehicle_number,
                      "alert_type": a.alert_type, "severity": a.severity,
                      "message": a.message, "resolved": a.resolved,
                      "created_at": a.created_at.isoformat()} for a in rows])
@@ -133,9 +133,101 @@ def get_alerts():
 @app.get("/api/maintenance")
 def get_maintenance():
     rows = Maintenance.query.order_by(Maintenance.maintenance_date.desc()).all()
-    return jsonify([{"id": m.id, "vehicle_number": m.vehicle.vehicle_number,
+    return jsonify([{"id": m.id, "vehicle_id": m.vehicle_id, "vehicle_number": m.vehicle.vehicle_number,
                      "description": m.description, "maintenance_date": m.maintenance_date.isoformat(),
                      "status": m.status} for m in rows])
+
+@app.patch("/api/vehicles/<int:vehicle_id>")
+def update_vehicle(vehicle_id):
+    v = db.session.get(Vehicle, vehicle_id)
+    if not v:
+        return jsonify({"error": "Vehicle not found"}), 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "JSON object body is required"}), 400
+    if "status" in data:
+        if data["status"] not in ("Active", "Inactive"):
+            return jsonify({"error": "status must be Active or Inactive"}), 400
+        v.status = data["status"]
+    if "driver_name" in data:
+        name = str(data["driver_name"] or "").strip()
+        v.driver_name = name or "Unassigned"
+    if "vehicle_type" in data:
+        v.vehicle_type = str(data["vehicle_type"] or "Truck").strip()[:40]
+    db.session.commit()
+    return jsonify({"id": v.id, "status": v.status, "driver_name": v.driver_name})
+
+@app.delete("/api/vehicles/<int:vehicle_id>")
+def delete_vehicle(vehicle_id):
+    v = db.session.get(Vehicle, vehicle_id)
+    if not v:
+        return jsonify({"error": "Vehicle not found"}), 404
+    SensorReading.query.filter_by(vehicle_id=v.id).delete()
+    Alert.query.filter_by(vehicle_id=v.id).delete()
+    Maintenance.query.filter_by(vehicle_id=v.id).delete()
+    db.session.delete(v)
+    db.session.commit()
+    return jsonify({"message": "Vehicle deleted"})
+
+@app.post("/api/maintenance")
+def add_maintenance():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "JSON object body is required"}), 400
+    try:
+        vehicle_id = int(data.get("vehicle_id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "vehicle_id must be an integer"}), 400
+    description = (data.get("description") or "").strip()
+    if not description:
+        return jsonify({"error": "description is required"}), 400
+    try:
+        when = date.fromisoformat(str(data.get("maintenance_date") or date.today().isoformat()))
+    except ValueError:
+        return jsonify({"error": "maintenance_date must be YYYY-MM-DD"}), 400
+    if not db.session.get(Vehicle, vehicle_id):
+        return jsonify({"error": "Vehicle not found"}), 404
+    m = Maintenance(vehicle_id=vehicle_id, description=description[:255],
+                    maintenance_date=when, status="Scheduled")
+    db.session.add(m)
+    db.session.commit()
+    return jsonify({"id": m.id}), 201
+
+@app.patch("/api/maintenance/<int:maintenance_id>")
+def update_maintenance(maintenance_id):
+    m = db.session.get(Maintenance, maintenance_id)
+    if not m:
+        return jsonify({"error": "Maintenance record not found"}), 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get("status") not in ("Scheduled", "In Progress", "Completed"):
+        return jsonify({"error": "status must be Scheduled, In Progress or Completed"}), 400
+    m.status = data["status"]
+    db.session.commit()
+    return jsonify({"id": m.id, "status": m.status})
+
+@app.delete("/api/maintenance/<int:maintenance_id>")
+def delete_maintenance(maintenance_id):
+    m = db.session.get(Maintenance, maintenance_id)
+    if not m:
+        return jsonify({"error": "Maintenance record not found"}), 404
+    db.session.delete(m)
+    db.session.commit()
+    return jsonify({"message": "Deleted"})
+
+@app.patch("/api/alerts/<int:alert_id>/resolve")
+def resolve_alert(alert_id):
+    a = db.session.get(Alert, alert_id)
+    if not a:
+        return jsonify({"error": "Alert not found"}), 404
+    a.resolved = True
+    db.session.commit()
+    return jsonify({"id": a.id, "resolved": True})
+
+@app.post("/api/alerts/resolve-all")
+def resolve_all_alerts():
+    count = Alert.query.filter_by(resolved=False).update({"resolved": True})
+    db.session.commit()
+    return jsonify({"resolved": count})
 
 @app.get("/api/dashboard")
 def dashboard():
