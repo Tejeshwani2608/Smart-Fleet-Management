@@ -9,7 +9,8 @@ def detect_anomaly(reading):
                .order_by(SensorReading.recorded_at.desc())
                .limit(80).all())
     features = [[r.speed_kmph, r.temperature_c, r.fuel_kmpl, r.engine_temp_c]
-                for r in history if r.id != reading.id]
+                for r in history if r.id != reading.id
+                and None not in (r.speed_kmph, r.temperature_c, r.fuel_kmpl, r.engine_temp_c)]
     current = [[reading.speed_kmph, reading.temperature_c,
                 reading.fuel_kmpl, reading.engine_temp_c]]
     if len(features) >= 20:

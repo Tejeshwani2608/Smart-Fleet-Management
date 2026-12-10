@@ -2,6 +2,7 @@ import os
 from datetime import datetime, timezone, date
 from flask import Flask, jsonify, request
 from flask_cors import CORS
+from sqlalchemy import null
 from config import Config
 from models import db, Vehicle, SensorReading, Alert, Maintenance
 from services import detect_anomaly
@@ -228,6 +229,43 @@ def resolve_all_alerts():
     count = Alert.query.filter_by(resolved=False).update({"resolved": True})
     db.session.commit()
     return jsonify({"resolved": count})
+
+@app.post("/api/track")
+def track_location():
+    """Real GPS location from a phone/device. Stores location only (no fake sensor values, no sensor alerts)."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "JSON object body is required"}), 400
+    number = str(data.get("vehicle_number") or "").strip().upper()
+    if not number:
+        return jsonify({"error": "vehicle_number is required"}), 400
+    try:
+        lat = parse_number(data, "latitude", minimum=-90, maximum=90)
+        lon = parse_number(data, "longitude", minimum=-180, maximum=180)
+        speed = parse_number(data, "speed_kmph", 0, minimum=0, maximum=400)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    vehicle = Vehicle.query.filter_by(vehicle_number=number).first()
+    if not vehicle:
+        return jsonify({"error": f"Vehicle {number} not found. Pehle Vehicles tab me add karein."}), 404
+    r = SensorReading(vehicle_id=vehicle.id, latitude=lat, longitude=lon, speed_kmph=speed,
+                      temperature_c=null(), humidity_pct=null(), fuel_kmpl=null(), engine_temp_c=null())
+    db.session.add(r)
+    db.session.commit()
+    return jsonify({"message": "Location saved", "vehicle_number": vehicle.vehicle_number}), 201
+
+@app.get("/api/track/<vehicle_number>")
+def track_trail(vehicle_number):
+    v = Vehicle.query.filter_by(vehicle_number=vehicle_number.strip().upper()).first()
+    if not v:
+        return jsonify({"error": "Vehicle not found"}), 404
+    rows = (SensorReading.query.filter_by(vehicle_id=v.id)
+            .order_by(SensorReading.recorded_at.desc()).limit(60).all())
+    rows.reverse()
+    return jsonify({"vehicle_number": v.vehicle_number, "driver_name": v.driver_name,
+                    "points": [{"latitude": r.latitude, "longitude": r.longitude,
+                                "speed_kmph": r.speed_kmph,
+                                "recorded_at": r.recorded_at.isoformat() if r.recorded_at else None} for r in rows]})
 
 @app.get("/api/dashboard")
 def dashboard():

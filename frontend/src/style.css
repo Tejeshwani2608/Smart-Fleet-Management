@@ -36,3 +36,26 @@ button.nav:hover{background:#1b2949;color:#fff}
   .map{height:380px}
   .toolbar{flex-wrap:wrap}
 }
+
+/* --- phone tracker + search --- */
+.searchbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.searchbar input{border:1px solid #dce2ed;border-radius:8px;padding:10px;font:inherit;font-size:14px;min-width:220px;flex:1;max-width:340px;text-transform:uppercase}
+.phonebox{margin-top:14px;padding:12px;background:#f3f6ff;border-radius:9px;font-size:12px;color:#44527a;line-height:1.8;word-break:break-all}
+.phonebox a{color:#3157d5}
+.tracker-page{min-height:100vh;background:#f5f7fb;display:flex;justify-content:center;padding:20px 14px}
+.tracker-card{width:100%;max-width:440px;background:#fff;border:1px solid #e8ecf3;border-radius:16px;padding:22px;box-shadow:0 3px 20px #24365b10;height:fit-content}
+.tracker-card h1{font:800 22px Manrope;margin:14px 0 6px}
+.tracker-card label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:#6a7690;font-weight:600;margin:16px 0}
+.tracker-card input{border:1px solid #dce2ed;border-radius:10px;padding:13px;font:inherit;font-size:16px;color:#26334e}
+.brand.dark{padding:0}.brand.dark b{color:#172033}.brand.dark small{color:#8791a5}
+.big{width:100%;justify-content:center;height:46px;font-size:15px}
+.mini.big{height:46px;font-size:14px}
+.muted-text{color:#7b879d;font-size:13px;line-height:1.5;margin:0}
+.muted-text.small{font-size:11px;margin-top:16px}
+.live{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:13px;color:#248454;font-weight:600}
+.live-dot{width:10px;height:10px;border-radius:50%;background:#2f9e6b;animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.25}}
+.tracker-info{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.tracker-info div{background:#f5f7fb;border-radius:10px;padding:10px}
+.tracker-info small{display:block;color:#8791a5;font-size:10px}.tracker-info b{font-size:15px}
+.tracker-status{margin:14px 0 0;font-size:13px;color:#34425f;background:#f3f6ff;padding:10px;border-radius:9px}

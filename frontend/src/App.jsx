@@ -8,7 +8,7 @@ import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend)
 
 const API = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:5000').replace(/\/$/, '')
-const num = (n) => Number(n || 0).toFixed(1)
+const num = (n) => (n == null ? '—' : Number(n).toFixed(1))
 const today = () => new Date().toISOString().slice(0, 10)
 const TABS = [
   { id: 'overview', label: 'Overview', icon: Activity, title: 'Fleet overview', sub: 'Monitor vehicles, cargo conditions and operational alerts.' },
@@ -18,32 +18,89 @@ const TABS = [
   { id: 'maintenance', label: 'Maintenance', icon: Wrench, title: 'Maintenance', sub: 'Schedule and track service records.' },
 ]
 
-function TrackingMap({ vehicles }) {
-  const el = useRef(null), map = useRef(null), layer = useRef(null)
+function TrackingMap({ vehicles, selected, trail }) {
+  const el = useRef(null), map = useRef(null), layer = useRef(null), fitted = useRef(false)
   useEffect(() => {
     map.current = L.map(el.current).setView([23.25, 77.41], 12)
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }).addTo(map.current)
     layer.current = L.layerGroup().addTo(map.current)
     return () => { map.current.remove(); map.current = null }
   }, [])
+  useEffect(() => { fitted.current = false }, [selected])
   useEffect(() => {
     if (!map.current) return
     layer.current.clearLayers()
     const pts = []
+    if (selected && trail.length > 1) L.polyline(trail.map(p => [p.latitude, p.longitude]), { color: '#3157d5', weight: 4, opacity: .75 }).addTo(layer.current)
     vehicles.forEach(v => {
       const r = v.latest_reading; if (!r) return
-      const hot = r.temperature_c > 10
-      L.circleMarker([r.latitude, r.longitude], { radius: 10, color: '#fff', weight: 2, fillColor: hot ? '#d64545' : '#2f9e6b', fillOpacity: 1 })
-        .bindPopup(`<b>${v.vehicle_number}</b><br>${v.driver_name}<br>Speed: ${num(r.speed_kmph)} km/h<br>Cargo temp: ${num(r.temperature_c)}°C`)
+      if (selected && v.vehicle_number !== selected) return
+      const hot = r.temperature_c != null && r.temperature_c > 10
+      L.circleMarker([r.latitude, r.longitude], { radius: selected ? 12 : 10, color: '#fff', weight: 2, fillColor: hot ? '#d64545' : '#2f9e6b', fillOpacity: 1 })
+        .bindPopup(`<b>${v.vehicle_number}</b><br>${v.driver_name}<br>Speed: ${r.speed_kmph == null ? '—' : num(r.speed_kmph) + ' km/h'}<br>Cargo temp: ${r.temperature_c == null ? '—' : num(r.temperature_c) + '°C'}<br>Updated: ${r.recorded_at ? new Date(r.recorded_at.endsWith('Z') || r.recorded_at.includes('+') ? r.recorded_at : r.recorded_at + 'Z').toLocaleTimeString() : '—'}`)
         .bindTooltip(v.vehicle_number, { permanent: true, direction: 'top', offset: [0, -8] }).addTo(layer.current)
       pts.push([r.latitude, r.longitude])
     })
-    if (pts.length && !map.current._fitted) { map.current.fitBounds(pts, { padding: [40, 40], maxZoom: 14 }); map.current._fitted = true }
-  }, [vehicles])
+    if (pts.length && !fitted.current) { map.current.fitBounds(pts, { padding: [40, 40], maxZoom: selected ? 16 : 14 }); fitted.current = true }
+  }, [vehicles, selected, trail])
   return <div ref={el} className="map" />
 }
 
-export default function App() {
+function Tracker() {
+  const saved = (() => { try { return localStorage.getItem('trackerVehicle') || '' } catch { return '' } })()
+  const [number, setNumber] = useState(saved)
+  const [running, setRunning] = useState(false)
+  const [status, setStatus] = useState('')
+  const [info, setInfo] = useState(null)
+  const [count, setCount] = useState(0)
+  const watch = useRef(null), lastSent = useRef(0), wake = useRef(null)
+
+  async function send(pos) {
+    const now = Date.now()
+    if (now - lastSent.current < 5000) return
+    lastSent.current = now
+    const c = pos.coords
+    setInfo({ lat: c.latitude, lon: c.longitude, acc: c.accuracy, speed: c.speed == null ? 0 : c.speed * 3.6 })
+    try {
+      await axios.post(`${API}/api/track`, { vehicle_number: number.trim(), latitude: c.latitude, longitude: c.longitude, speed_kmph: c.speed == null || c.speed < 0 ? 0 : c.speed * 3.6 })
+      setCount(n => n + 1); setStatus('Location bhej di gayi ✔ ' + new Date().toLocaleTimeString())
+    } catch (e) {
+      setStatus('Error: ' + (e.response?.data?.error || 'Server se connection nahi ho paya'))
+      if (e.response?.status === 404) stop()
+    }
+  }
+  async function start() {
+    if (!number.trim()) { setStatus('Pehle vehicle number daalein'); return }
+    if (!navigator.geolocation) { setStatus('Is browser me GPS support nahi hai'); return }
+    try { localStorage.setItem('trackerVehicle', number.trim()) } catch {}
+    setStatus('GPS dhoondh rahe hain... Location permission Allow karein.')
+    lastSent.current = 0; setCount(0); setRunning(true)
+    watch.current = navigator.geolocation.watchPosition(send,
+      (err) => { setStatus(err.code === 1 ? 'Location permission deny ho gayi. Browser settings me Allow karein.' : 'GPS error: ' + err.message); if (err.code === 1) stop() },
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 })
+    try { wake.current = await navigator.wakeLock?.request('screen') } catch {}
+  }
+  function stop() {
+    if (watch.current != null) navigator.geolocation.clearWatch(watch.current)
+    watch.current = null; setRunning(false)
+    try { wake.current?.release() } catch {}
+  }
+  useEffect(() => () => stop(), [])
+
+  return <div className="tracker-page"><div className="tracker-card">
+    <div className="brand dark"><div className="brand-icon"><Truck size={22}/></div><div><b>FleetPulse</b><small>PHONE GPS TRACKER</small></div></div>
+    <h1>Vehicle track karein</h1>
+    <p className="muted-text">Gaadi me ye page kholkar rakhein. Phone ki asli GPS location dashboard ke Live tracking map par dikhegi.</p>
+    <label>Vehicle number<input value={number} disabled={running} placeholder="MP04AB1234" onChange={e => setNumber(e.target.value.toUpperCase())}/></label>
+    {!running ? <button className="primary big" onClick={start}><MapPin size={16}/> Start tracking</button> : <button className="mini danger big" onClick={() => { stop(); setStatus('Tracking band ho gayi') }}>Stop tracking</button>}
+    {running && <div className="live"><span className="live-dot"/> Tracking chalu hai · {count} updates bheje</div>}
+    {info && <div className="tracker-info"><div><small>Latitude</small><b>{info.lat.toFixed(5)}</b></div><div><small>Longitude</small><b>{info.lon.toFixed(5)}</b></div><div><small>Speed</small><b>{info.speed.toFixed(0)} km/h</b></div><div><small>Accuracy</small><b>±{Math.round(info.acc)} m</b></div></div>}
+    {status && <p className="tracker-status">{status}</p>}
+    <p className="muted-text small">Zaroori: screen on rakhein aur page band na karein, nahi to phone GPS rok deta hai. Vehicle pehle dashboard ke Vehicles tab me add hona chahiye.</p>
+  </div></div>
+}
+
+function Dashboard() {
   const [tab, setTab] = useState('overview')
   const [dashboard, setDashboard] = useState({})
   const [vehicles, setVehicles] = useState([])
@@ -54,6 +111,9 @@ export default function App() {
   const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(false)
   const [alertFilter, setAlertFilter] = useState('open')
+  const [search, setSearch] = useState('')
+  const [selected, setSelected] = useState('')
+  const [trail, setTrail] = useState([])
   const [vForm, setVForm] = useState({ vehicle_number: '', vehicle_type: 'Refrigerated Truck', driver_name: '' })
   const [mForm, setMForm] = useState({ vehicle_id: '', description: '', maintenance_date: today() })
 
@@ -71,6 +131,24 @@ export default function App() {
   }
   useEffect(() => { load(); const id = setInterval(load, 7000); return () => clearInterval(id) }, [])
   useEffect(() => { if (!mForm.vehicle_id && vehicles.length) setMForm(f => ({ ...f, vehicle_id: String(vehicles[0].id) })) }, [vehicles])
+
+  useEffect(() => {
+    if (!selected) { setTrail([]); return }
+    let stop = false
+    const pull = () => axios.get(`${API}/api/track/${encodeURIComponent(selected)}`).then(r => { if (!stop) setTrail(r.data.points) }).catch(() => {})
+    pull(); const id = setInterval(pull, 7000)
+    return () => { stop = true; clearInterval(id) }
+  }, [selected])
+  function doSearch(e) {
+    e.preventDefault()
+    const n = search.trim().toUpperCase()
+    const v = vehicles.find(x => x.vehicle_number === n)
+    if (!v) { flash(`Vehicle ${n || ''} nahi mila. Vehicles tab me pehle add karein.`); return }
+    if (!v.latest_reading) flash(`${n} ki abhi koi location nahi aayi. Phone tracker start karein.`)
+    setSelected(n)
+  }
+  function clearSearch() { setSearch(''); setSelected('') }
+  const trackerUrl = `${window.location.origin}/#/tracker`
 
   function flash(msg) { setNotice(msg); setTimeout(() => setNotice(''), 3500) }
   async function act(fn, okMsg) {
@@ -117,7 +195,7 @@ export default function App() {
         <section className="content-grid">
           <div className="panel wide"><div className="panel-head"><div><h2>Vehicle fleet</h2><p>Registered vehicles and latest telemetry</p></div><span className="pill">SIMULATED DATA</span></div>
             <div className="table-wrap"><table><thead><tr><th>Vehicle</th><th>Driver</th><th>Status</th><th>Speed</th><th>Temperature</th><th>Location</th></tr></thead>
-              <tbody>{vehicles.map(v => { const r = v.latest_reading; return <tr key={v.id}><td><b>{v.vehicle_number}</b><small>{v.vehicle_type}</small></td><td>{v.driver_name}</td><td><span className={`status ${v.status.toLowerCase()}`}>{v.status}</span></td><td>{r ? `${num(r.speed_kmph)} km/h` : '—'}</td><td>{r ? `${num(r.temperature_c)}°C` : '—'}</td><td>{r ? <a target="_blank" rel="noreferrer" href={`https://www.openstreetmap.org/?mlat=${r.latitude}&mlon=${r.longitude}#map=14/${r.latitude}/${r.longitude}`}><MapPin size={13}/> Map <ExternalLink size={12}/></a> : 'Waiting'}</td></tr> })}</tbody>
+              <tbody>{vehicles.map(v => { const r = v.latest_reading; return <tr key={v.id}><td><b>{v.vehicle_number}</b><small>{v.vehicle_type}</small></td><td>{v.driver_name}</td><td><span className={`status ${v.status.toLowerCase()}`}>{v.status}</span></td><td>{r ? (r.speed_kmph == null ? '—' : `${num(r.speed_kmph)} km/h`) : '—'}</td><td>{r ? (r.temperature_c == null ? '—' : `${num(r.temperature_c)}°C`) : '—'}</td><td>{r ? <a target="_blank" rel="noreferrer" href={`https://www.openstreetmap.org/?mlat=${r.latitude}&mlon=${r.longitude}#map=14/${r.latitude}/${r.longitude}`}><MapPin size={13}/> Map <ExternalLink size={12}/></a> : 'Waiting'}</td></tr> })}</tbody>
             </table>{vehicles.length === 0 && <p className="empty">No vehicles yet. Go to Vehicles tab and add one.</p>}</div>
           </div>
           <div className="panel"><div className="panel-head"><div><h2>Fuel efficiency</h2><p>Recent simulated readings</p></div><Fuel size={18}/></div>
@@ -147,15 +225,26 @@ export default function App() {
         </div>
         <div className="panel"><div className="panel-head"><div><h2>All vehicles ({vehicles.length})</h2><p>Simulator sirf vehicle id 1-4 ke liye data bhejta hai</p></div></div>
           <div className="table-wrap"><table><thead><tr><th>ID</th><th>Vehicle</th><th>Driver</th><th>Status</th><th>Last speed</th><th>Last temp</th><th>Actions</th></tr></thead>
-            <tbody>{vehicles.map(v => { const r = v.latest_reading; return <tr key={v.id}><td>{v.id}</td><td><b>{v.vehicle_number}</b><small>{v.vehicle_type}</small></td><td>{v.driver_name}</td><td><span className={`status ${v.status.toLowerCase()}`}>{v.status}</span></td><td>{r ? `${num(r.speed_kmph)} km/h` : '—'}</td><td>{r ? `${num(r.temperature_c)}°C` : '—'}</td><td className="actions"><button className="mini" onClick={() => toggleVehicle(v)}><Power size={13}/> {v.status === 'Active' ? 'Deactivate' : 'Activate'}</button><button className="mini danger" onClick={() => deleteVehicle(v)}><Trash2 size={13}/> Delete</button></td></tr> })}</tbody>
+            <tbody>{vehicles.map(v => { const r = v.latest_reading; return <tr key={v.id}><td>{v.id}</td><td><b>{v.vehicle_number}</b><small>{v.vehicle_type}</small></td><td>{v.driver_name}</td><td><span className={`status ${v.status.toLowerCase()}`}>{v.status}</span></td><td>{r ? (r.speed_kmph == null ? '—' : `${num(r.speed_kmph)} km/h`) : '—'}</td><td>{r ? (r.temperature_c == null ? '—' : `${num(r.temperature_c)}°C`) : '—'}</td><td className="actions"><button className="mini" onClick={() => toggleVehicle(v)}><Power size={13}/> {v.status === 'Active' ? 'Deactivate' : 'Activate'}</button><button className="mini danger" onClick={() => deleteVehicle(v)}><Trash2 size={13}/> Delete</button></td></tr> })}</tbody>
           </table>{vehicles.length === 0 && <p className="empty">No vehicles yet.</p>}</div>
         </div>
       </>}
 
-      {tab === 'tracking' && <div className="panel"><div className="panel-head"><div><h2>Fleet map</h2><p>Green = cargo temperature normal, red = above 10°C. Marker par click karein.</p></div><span className="pill">SIMULATED GPS</span></div>
-        <TrackingMap vehicles={vehicles}/>
-        {!vehicles.some(v => v.latest_reading) && <p className="empty">Koi location nahi mili. Simulator chalayein.</p>}
-      </div>}
+      {tab === 'tracking' && <>
+        <div className="panel formpanel"><div className="panel-head"><div><h2>Vehicle number se track karein</h2><p>Number daalein aur map par us vehicle ki location aur route dekhein</p></div><MapPin size={18}/></div>
+          <form className="searchbar" onSubmit={doSearch}>
+            <input list="vlist" placeholder="MP04AB1234" value={search} onChange={e => setSearch(e.target.value.toUpperCase())}/>
+            <datalist id="vlist">{vehicles.map(v => <option key={v.id} value={v.vehicle_number}/>)}</datalist>
+            <button className="primary" type="submit"><MapPin size={15}/> Track</button>
+            {selected && <button type="button" className="mini" onClick={clearSearch}>Show all vehicles</button>}
+          </form>
+          <div className="phonebox"><b>Real GPS (phone se):</b> driver ke phone par ye link kholein, vehicle number daalein aur Start dabayein:<br/><a href={trackerUrl} target="_blank" rel="noreferrer">{trackerUrl}</a> <button className="mini" onClick={() => { navigator.clipboard?.writeText(trackerUrl); flash('Link copy ho gaya') }}>Copy link</button></div>
+        </div>
+        <div className="panel"><div className="panel-head"><div><h2>{selected ? `Tracking: ${selected}` : 'Fleet map'}</h2><p>{selected ? `Neeli line = pichla route (${trail.length} points). Marker par click karein.` : 'Green = cargo temperature normal, red = 10°C se upar. Marker par click karein.'}</p></div><span className="pill">{selected ? 'LIVE' : 'SIMULATED + PHONE GPS'}</span></div>
+          <TrackingMap vehicles={vehicles} selected={selected} trail={trail}/>
+          {!vehicles.some(v => v.latest_reading) && <p className="empty">Koi location nahi mili. Simulator ya phone tracker chalayein.</p>}
+        </div>
+      </>}
 
       {tab === 'alerts' && <div className="panel"><div className="panel-head"><div><h2>Alerts ({shownAlerts.length})</h2><p>Resolve karne par alert open count se hat jata hai</p></div>
         <div className="toolbar"><select value={alertFilter} onChange={e => setAlertFilter(e.target.value)}><option value="open">Open only</option><option value="all">All</option></select><button className="mini" onClick={resolveAll} disabled={!dashboard.open_alerts}><Check size={13}/> Resolve all</button></div></div>
@@ -180,4 +269,10 @@ export default function App() {
       <footer>Smart Fleet Management for Logistics · Academic software prototype · Sensor data is simulated</footer>
     </main>
   </div>
+}
+
+export default function Root() {
+  const [hash, setHash] = useState(window.location.hash)
+  useEffect(() => { const f = () => setHash(window.location.hash); window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f) }, [])
+  return hash.startsWith('#/tracker') ? <Tracker/> : <Dashboard/>
 }
