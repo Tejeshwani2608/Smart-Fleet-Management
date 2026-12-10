@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: smart-fleet-api
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python seed.py && gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --timeout 120
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: FLASK_DEBUG
+        value: "0"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false   # set to your Vercel URL after frontend deploy
+      - key: DATABASE_URL
+        fromDatabase:
+          name: smart-fleet-db
+          property: connectionString
+databases:
+  - name: smart-fleet-db
+    plan: free
+    databaseName: fleet_db
+    user: fleet_user
