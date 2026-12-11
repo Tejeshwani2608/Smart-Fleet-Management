@@ -1,49 +1,128 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { Truck, Activity, AlertTriangle, MapPin, RefreshCw, Fuel, Thermometer, Wrench, ExternalLink, Plus, Trash2, Check, Power } from 'lucide-react'
+import { Truck, Activity, AlertTriangle, MapPin, RefreshCw, Wrench, Plus, Trash2, Check, Power, Bell, Search, LayoutDashboard } from 'lucide-react'
 import { Line } from 'react-chartjs-2'
-import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend } from 'chart.js'
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend)
+import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend, Filler } from 'chart.js'
+ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend, Filler)
 
 const API = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:5000').replace(/\/$/, '')
-const num = (n) => (n == null ? '—' : Number(n).toFixed(1))
+const fmt = (n, d = 1) => (n == null ? '—' : Number(n).toFixed(d))
 const today = () => new Date().toISOString().slice(0, 10)
+const toDate = (iso) => (iso ? new Date(/(Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : iso + 'Z') : null)
+const minsAgo = (iso) => { const d = toDate(iso); return d ? Math.max(0, Math.round((Date.now() - d.getTime()) / 60000)) : null }
+const agoText = (m) => (m == null ? '—' : m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`)
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+function haversine(a, b) {
+  const R = 6371, rad = Math.PI / 180
+  const dLat = (b.latitude - a.latitude) * rad, dLon = (b.longitude - a.longitude) * rad
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad) * Math.sin(dLon / 2) ** 2
+  return 2 * R * Math.asin(Math.sqrt(x))
+}
+
+const COLORS = { active: '#22d3ee', idle: '#facc15', maint: '#fb923c', offline: '#64748b' }
+const LABELS = { active: 'ACTIVE', idle: 'IDLE', maint: 'MAINTENANCE', offline: 'OFFLINE' }
+const TRUCK_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg>'
+
 const TABS = [
-  { id: 'overview', label: 'Overview', icon: Activity, title: 'Fleet overview', sub: 'Monitor vehicles, cargo conditions and operational alerts.' },
-  { id: 'vehicles', label: 'Vehicles', icon: Truck, title: 'Vehicles', sub: 'Add, edit and remove vehicles in your fleet.' },
-  { id: 'tracking', label: 'Live tracking', icon: MapPin, title: 'Live tracking', sub: 'Latest simulated GPS position of each vehicle.' },
-  { id: 'alerts', label: 'Alerts', icon: AlertTriangle, title: 'Alerts', sub: 'Threshold and anomaly notifications.' },
-  { id: 'maintenance', label: 'Maintenance', icon: Wrench, title: 'Maintenance', sub: 'Schedule and track service records.' },
+  { id: 'overview', label: 'Overview', tag: 'GLOBAL OVERVIEW', icon: LayoutDashboard },
+  { id: 'vehicles', label: 'Vehicles', tag: 'VEHICLES', icon: Truck },
+  { id: 'tracking', label: 'Live tracking', tag: 'LIVE TRACKING', icon: MapPin },
+  { id: 'alerts', label: 'Alerts', tag: 'ALERTS', icon: AlertTriangle },
+  { id: 'maintenance', label: 'Maintenance', tag: 'MAINTENANCE', icon: Wrench },
 ]
 
-function TrackingMap({ vehicles, selected, trail }) {
-  const el = useRef(null), map = useRef(null), layer = useRef(null), fitted = useRef(false)
+function vehicleStatus(v, maintSet) {
+  const r = v.latest_reading
+  if (maintSet.has(v.id)) return 'maint'
+  if (v.status !== 'Active') return 'offline'
+  const m = r ? minsAgo(r.recorded_at) : null
+  if (m == null || m > 10) return 'offline'
+  return (r.speed_kmph ?? 0) < 3 ? 'idle' : 'active'
+}
+
+function FleetMap({ vehicles, trails, selected, onlySelected, onSelect, statusMap }) {
+  const el = useRef(null), map = useRef(null), layer = useRef(null), fitted = useRef(false), cb = useRef(onSelect)
+  cb.current = onSelect
   useEffect(() => {
-    map.current = L.map(el.current).setView([23.25, 77.41], 12)
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }).addTo(map.current)
+    map.current = L.map(el.current, { zoomControl: false }).setView([23.25, 77.41], 12)
+    L.control.zoom({ position: 'topleft' }).addTo(map.current)
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap © CARTO' }).addTo(map.current)
     layer.current = L.layerGroup().addTo(map.current)
     return () => { map.current.remove(); map.current = null }
   }, [])
-  useEffect(() => { fitted.current = false }, [selected])
+  useEffect(() => { if (onlySelected) fitted.current = false }, [selected, onlySelected])
   useEffect(() => {
     if (!map.current) return
     layer.current.clearLayers()
     const pts = []
-    if (selected && trail.length > 1) L.polyline(trail.map(p => [p.latitude, p.longitude]), { color: '#3157d5', weight: 4, opacity: .75 }).addTo(layer.current)
     vehicles.forEach(v => {
       const r = v.latest_reading; if (!r) return
-      if (selected && v.vehicle_number !== selected) return
-      const hot = r.temperature_c != null && r.temperature_c > 10
-      L.circleMarker([r.latitude, r.longitude], { radius: selected ? 12 : 10, color: '#fff', weight: 2, fillColor: hot ? '#d64545' : '#2f9e6b', fillOpacity: 1 })
-        .bindPopup(`<b>${v.vehicle_number}</b><br>${v.driver_name}<br>Speed: ${r.speed_kmph == null ? '—' : num(r.speed_kmph) + ' km/h'}<br>Cargo temp: ${r.temperature_c == null ? '—' : num(r.temperature_c) + '°C'}<br>Updated: ${r.recorded_at ? new Date(r.recorded_at.endsWith('Z') || r.recorded_at.includes('+') ? r.recorded_at : r.recorded_at + 'Z').toLocaleTimeString() : '—'}`)
-        .bindTooltip(v.vehicle_number, { permanent: true, direction: 'top', offset: [0, -8] }).addTo(layer.current)
+      if (onlySelected && selected && v.vehicle_number !== selected) return
+      const st = statusMap[v.id] || 'active', color = COLORS[st]
+      const trail = trails[v.vehicle_number]
+      if (trail && trail.length > 1) {
+        const ll = trail.map(p => [p.latitude, p.longitude])
+        L.polyline(ll, { color, weight: 10, opacity: .13, interactive: false }).addTo(layer.current)
+        L.polyline(ll, { color, weight: 3, opacity: .9, interactive: false }).addTo(layer.current)
+      }
+      const icon = L.divIcon({
+        className: 'vm-wrap', iconSize: [30, 30], iconAnchor: [15, 15],
+        html: `<div class="vm ${st} ${v.vehicle_number === selected ? 'sel' : ''}"><span class="vm-ico">${TRUCK_SVG}</span><span class="vm-label">${esc(v.vehicle_number)}</span></div>`
+      })
+      const when = toDate(r.recorded_at)
+      L.marker([r.latitude, r.longitude], { icon })
+        .on('click', () => cb.current(v.vehicle_number))
+        .bindPopup(`<b>${esc(v.vehicle_number)}</b> · ${LABELS[st]}<br>${esc(v.driver_name)}<br>Speed: ${fmt(r.speed_kmph)} km/h<br>Cargo temp: ${r.temperature_c == null ? '—' : fmt(r.temperature_c) + '°C'}<br>Updated: ${when ? when.toLocaleTimeString() : '—'}`)
+        .addTo(layer.current)
       pts.push([r.latitude, r.longitude])
     })
-    if (pts.length && !fitted.current) { map.current.fitBounds(pts, { padding: [40, 40], maxZoom: selected ? 16 : 14 }); fitted.current = true }
-  }, [vehicles, selected, trail])
+    if (pts.length && !fitted.current) { map.current.fitBounds(pts, { padding: [60, 60], maxZoom: onlySelected ? 16 : 14 }); fitted.current = true }
+  }, [vehicles, trails, selected, onlySelected, statusMap])
+  useEffect(() => {
+    if (!map.current || !selected || onlySelected) return
+    const v = vehicles.find(x => x.vehicle_number === selected)
+    if (v?.latest_reading) map.current.flyTo([v.latest_reading.latitude, v.latest_reading.longitude], Math.max(map.current.getZoom(), 14), { duration: .8 })
+  }, [selected])
   return <div ref={el} className="map" />
+}
+
+const gradient = (c1, c2) => (ctx) => {
+  const { chart } = ctx
+  if (!chart.chartArea) return c1
+  const g = chart.ctx.createLinearGradient(0, chart.chartArea.top, 0, chart.chartArea.bottom)
+  g.addColorStop(0, c1); g.addColorStop(1, c2); return g
+}
+
+function Sparkline({ values }) {
+  const data = { labels: values.map((_, i) => i), datasets: [{ data: values, borderColor: '#22d3ee', borderWidth: 2, tension: .4, pointRadius: 0, fill: true, backgroundColor: gradient('rgba(34,211,238,.4)', 'rgba(34,211,238,0)') }] }
+  return <div className="spark"><Line data={data} options={{ responsive: true, maintainAspectRatio: false, animation: false, plugins: { legend: { display: false }, tooltip: { enabled: false } }, scales: { x: { display: false }, y: { display: false } } }} /></div>
+}
+
+function TripChart({ points }) {
+  const speeds = points.map(p => p.speed_kmph ?? 0)
+  const max = Math.max(0, ...speeds)
+  const data = {
+    labels: points.map(p => { const d = toDate(p.recorded_at); return d ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '' }),
+    datasets: [{ label: 'Speed (km/h)', data: speeds, borderColor: '#38bdf8', borderWidth: 2.5, tension: .4, fill: true,
+      backgroundColor: gradient('rgba(56,189,248,.35)', 'rgba(56,189,248,0)'),
+      pointRadius: speeds.map((s, i) => (i === speeds.length - 1 || (s === max && max > 0) ? 5 : 0)),
+      pointBackgroundColor: '#22d3ee', pointBorderColor: '#0b1a2e', pointBorderWidth: 2 }]
+  }
+  const opts = { responsive: true, maintainAspectRatio: false, animation: false,
+    plugins: { legend: { display: false }, tooltip: { backgroundColor: '#0b1a2e', borderColor: '#22d3ee', borderWidth: 1, titleColor: '#9fe9f7', bodyColor: '#e6f6ff', displayColors: false, callbacks: { label: (c) => `${fmt(c.parsed.y, 0)} km/h` } } },
+    scales: { x: { ticks: { color: '#6f8aa0', maxTicksLimit: 6, font: { size: 10 } }, grid: { display: false }, border: { display: false } },
+      y: { beginAtZero: true, ticks: { color: '#6f8aa0', maxTicksLimit: 4, font: { size: 10 } }, grid: { color: 'rgba(120,180,220,.08)' }, border: { display: false } } } }
+  return <div className="tripchart"><Line data={data} options={opts} /></div>
+}
+
+function AlertRow({ a, onResolve }) {
+  return <div className="alert-row"><span className={`alert-dot ${a.resolved ? 'done' : ''}`} />
+    <div><b>{a.alert_type} · {a.vehicle_number}</b><p>{a.message}</p><small className="muted">{toDate(a.created_at)?.toLocaleString()}</small></div>
+    <span className={`severity ${a.severity}`}>{a.severity}</span>
+    {onResolve && !a.resolved && <button className="mini" onClick={() => onResolve(a)}><Check size={13} /> Resolve</button>}
+    {a.resolved && <span className="pill ok">RESOLVED</span>}</div>
 }
 
 function Tracker() {
@@ -88,12 +167,12 @@ function Tracker() {
   useEffect(() => () => stop(), [])
 
   return <div className="tracker-page"><div className="tracker-card">
-    <div className="brand dark"><div className="brand-icon"><Truck size={22}/></div><div><b>FleetPulse</b><small>PHONE GPS TRACKER</small></div></div>
+    <div className="brand"><div className="brand-icon"><Truck size={22} /></div><div><b>IoT FLEET MANAGER</b><small>PHONE GPS TRACKER</small></div></div>
     <h1>Vehicle track karein</h1>
     <p className="muted-text">Gaadi me ye page kholkar rakhein. Phone ki asli GPS location dashboard ke Live tracking map par dikhegi.</p>
-    <label>Vehicle number<input value={number} disabled={running} placeholder="MP04AB1234" onChange={e => setNumber(e.target.value.toUpperCase())}/></label>
-    {!running ? <button className="primary big" onClick={start}><MapPin size={16}/> Start tracking</button> : <button className="mini danger big" onClick={() => { stop(); setStatus('Tracking band ho gayi') }}>Stop tracking</button>}
-    {running && <div className="live"><span className="live-dot"/> Tracking chalu hai · {count} updates bheje</div>}
+    <label>Vehicle number<input value={number} disabled={running} placeholder="MP04AB1234" onChange={e => setNumber(e.target.value.toUpperCase())} /></label>
+    {!running ? <button className="primary big" onClick={start}><MapPin size={16} /> Start tracking</button> : <button className="mini danger big" onClick={() => { stop(); setStatus('Tracking band ho gayi') }}>Stop tracking</button>}
+    {running && <div className="live"><span className="live-dot" /> Tracking chalu hai · {count} updates bheje</div>}
     {info && <div className="tracker-info"><div><small>Latitude</small><b>{info.lat.toFixed(5)}</b></div><div><small>Longitude</small><b>{info.lon.toFixed(5)}</b></div><div><small>Speed</small><b>{info.speed.toFixed(0)} km/h</b></div><div><small>Accuracy</small><b>±{Math.round(info.acc)} m</b></div></div>}
     {status && <p className="tracker-status">{status}</p>}
     <p className="muted-text small">Zaroori: screen on rakhein aur page band na karein, nahi to phone GPS rok deta hai. Vehicle pehle dashboard ke Vehicles tab me add hona chahiye.</p>
@@ -112,6 +191,7 @@ function Dashboard() {
   const [loading, setLoading] = useState(false)
   const [alertFilter, setAlertFilter] = useState('open')
   const [search, setSearch] = useState('')
+  const [mapSearch, setMapSearch] = useState('')
   const [selected, setSelected] = useState('')
   const [trail, setTrail] = useState([])
   const [vForm, setVForm] = useState({ vehicle_number: '', vehicle_type: 'Refrigerated Truck', driver_name: '' })
@@ -132,23 +212,28 @@ function Dashboard() {
   useEffect(() => { load(); const id = setInterval(load, 7000); return () => clearInterval(id) }, [])
   useEffect(() => { if (!mForm.vehicle_id && vehicles.length) setMForm(f => ({ ...f, vehicle_id: String(vehicles[0].id) })) }, [vehicles])
 
+  const maintSet = useMemo(() => new Set(maintenance.filter(m => m.status !== 'Completed' && m.maintenance_date <= today()).map(m => m.vehicle_id)), [maintenance])
+  const statusMap = useMemo(() => Object.fromEntries(vehicles.map(v => [v.id, vehicleStatus(v, maintSet)])), [vehicles, maintSet])
+  const counts = useMemo(() => { const c = { active: 0, idle: 0, maint: 0, offline: 0 }; Object.values(statusMap).forEach(s => c[s]++); return c }, [statusMap])
+  const trailsByVehicle = useMemo(() => {
+    const g = {}
+    ;[...readings].reverse().forEach(r => { (g[r.vehicle_number] ||= []).push(r) })
+    return g
+  }, [readings])
+  const speeds = useMemo(() => [...readings].reverse().slice(-40).map(r => r.speed_kmph ?? 0), [readings])
+  const avgSpeed = speeds.length ? speeds.reduce((a, b) => a + b, 0) / speeds.length : 0
+  const maxSpeed = speeds.length ? Math.max(...speeds) : 0
+  const distanceKm = useMemo(() => Object.values(trailsByVehicle).reduce((sum, pts) => sum + pts.slice(1).reduce((s, p, i) => s + haversine(pts[i], p), 0), 0), [trailsByVehicle])
+  const focus = selected || vehicles.find(v => v.latest_reading)?.vehicle_number || ''
+  const focusVehicle = vehicles.find(v => v.vehicle_number === focus)
+
   useEffect(() => {
-    if (!selected) { setTrail([]); return }
+    if (!focus) { setTrail([]); return }
     let stop = false
-    const pull = () => axios.get(`${API}/api/track/${encodeURIComponent(selected)}`).then(r => { if (!stop) setTrail(r.data.points) }).catch(() => {})
+    const pull = () => axios.get(`${API}/api/track/${encodeURIComponent(focus)}`).then(r => { if (!stop) setTrail(r.data.points) }).catch(() => {})
     pull(); const id = setInterval(pull, 7000)
     return () => { stop = true; clearInterval(id) }
-  }, [selected])
-  function doSearch(e) {
-    e.preventDefault()
-    const n = search.trim().toUpperCase()
-    const v = vehicles.find(x => x.vehicle_number === n)
-    if (!v) { flash(`Vehicle ${n || ''} nahi mila. Vehicles tab me pehle add karein.`); return }
-    if (!v.latest_reading) flash(`${n} ki abhi koi location nahi aayi. Phone tracker start karein.`)
-    setSelected(n)
-  }
-  function clearSearch() { setSearch(''); setSelected('') }
-  const trackerUrl = `${window.location.origin}/#/tracker`
+  }, [focus])
 
   function flash(msg) { setNotice(msg); setTimeout(() => setNotice(''), 3500) }
   async function act(fn, okMsg) {
@@ -164,115 +249,128 @@ function Dashboard() {
   const completeMaintenance = (m) => act(() => axios.patch(`${API}/api/maintenance/${m.id}`, { status: 'Completed' }), 'Marked completed')
   const deleteMaintenance = (m) => act(() => axios.delete(`${API}/api/maintenance/${m.id}`), 'Record deleted')
 
+  function pickVehicle(text, setter) {
+    const n = text.trim().toUpperCase(); if (!n) return false
+    const v = vehicles.find(x => x.vehicle_number === n) || vehicles.find(x => x.vehicle_number.includes(n))
+    if (!v) { flash(`Vehicle ${n} nahi mila. Vehicles tab me pehle add karein.`); return false }
+    if (!v.latest_reading) flash(`${v.vehicle_number} ki abhi koi location nahi aayi. Phone tracker start karein.`)
+    setSelected(v.vehicle_number); if (setter) setter(v.vehicle_number); return true
+  }
+  const trackerUrl = `${window.location.origin}/#/tracker`
   const cur = TABS.find(t => t.id === tab)
-  const latest = readings.slice(0, 12).reverse()
-  const chartData = { labels: latest.map((r, i) => `${i + 1}`), datasets: [{ label: 'Fuel efficiency (km/l)', data: latest.map(r => r.fuel_kmpl), borderColor: '#3157d5', backgroundColor: '#3157d5', tension: .3 }] }
-  const cards = [
-    { label: 'Total vehicles', value: dashboard.total_vehicles ?? 0, icon: Truck },
-    { label: 'Active vehicles', value: dashboard.active_vehicles ?? 0, icon: Activity },
-    { label: 'Open alerts', value: dashboard.open_alerts ?? 0, icon: AlertTriangle },
-    { label: 'Sensor readings', value: readings.length, icon: Thermometer }
-  ]
   const shownAlerts = alerts.filter(a => alertFilter === 'all' || !a.resolved)
+  const openAlerts = dashboard.open_alerts || 0
+  const listSorted = [...vehicles].sort((a, b) => ['active', 'idle', 'maint', 'offline'].indexOf(statusMap[a.id]) - ['active', 'idle', 'maint', 'offline'].indexOf(statusMap[b.id]))
+  const focusMins = focusVehicle?.latest_reading ? minsAgo(focusVehicle.latest_reading.recorded_at) : null
 
-  const AlertRow = ({ a, action }) => <div className="alert-row" key={a.id}><span className={`alert-dot ${a.resolved ? 'done' : ''}`}/><div><b>{a.alert_type} · {a.vehicle_number}</b><p>{a.message}</p><small className="muted">{new Date(a.created_at).toLocaleString()}</small></div><span className="severity">{a.severity}</span>{action && !a.resolved && <button className="mini" onClick={() => resolveAlert(a)}><Check size={13}/> Resolve</button>}{a.resolved && <span className="pill ok">RESOLVED</span>}</div>
+  return <div className="app">
+    <header className="cc-top">
+      <div className="cc-title"><h1>IoT FLEET MANAGER</h1><span className="tag">{cur.tag}</span></div>
+      <nav className="topnav">{TABS.map(t => <button key={t.id} className={`tnav ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)}><t.icon size={15} /> {t.label}{t.id === 'alerts' && openAlerts > 0 && <span className="badge">{openAlerts}</span>}</button>)}</nav>
+      <div className="top-actions">
+        <button className="icon-btn" title="Alerts" onClick={() => setTab('alerts')}><Bell size={18} />{openAlerts > 0 && <i className="dot" />}</button>
+        <button className="icon-btn" title="Refresh" onClick={load}><RefreshCw size={17} className={loading ? 'spin' : ''} /></button>
+      </div>
+    </header>
+    {error && <div className="error">{error}</div>}
+    {notice && <div className="toast">{notice}</div>}
 
-  return <div className="app-shell">
-    <aside className="sidebar">
-      <div className="brand"><div className="brand-icon"><Truck size={22}/></div><div><b>FleetPulse</b><small>SMART LOGISTICS</small></div></div>
-      <div className="nav-label">WORKSPACE</div>
-      <nav className="navlist">{TABS.map(t => <button key={t.id} className={`nav ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)}><t.icon size={18}/> {t.label}{t.id === 'alerts' && dashboard.open_alerts > 0 && <span className="badge">{dashboard.open_alerts}</span>}</button>)}</nav>
-      <div className="sidebar-note"><b>Demo environment</b><p>Vehicle and sensor data are simulated for this academic prototype.</p></div>
-    </aside>
-    <main className="main">
-      <header className="topbar"><div><span className="eyebrow">LOGISTICS CONTROL CENTER</span><h1>{cur.title}</h1><p>{cur.sub}</p></div>
-        <button className="refresh" onClick={load}><RefreshCw size={16}/> {loading ? 'Refreshing' : 'Refresh data'}</button></header>
-      {error && <div className="error">{error}</div>}
-      {notice && <div className="toast">{notice}</div>}
+    {tab === 'overview' && <div className="cc">
+      <section className="cc-map panel glow">
+        <form className="map-search" onSubmit={e => { e.preventDefault(); pickVehicle(mapSearch) }}><Search size={15} /><input placeholder="Search Vehicles..." value={mapSearch} onChange={e => setMapSearch(e.target.value.toUpperCase())} list="vlist" /></form>
+        <datalist id="vlist">{vehicles.map(v => <option key={v.id} value={v.vehicle_number} />)}</datalist>
+        <FleetMap vehicles={vehicles} trails={trailsByVehicle} selected={selected} statusMap={statusMap} onSelect={setSelected} />
+        {!vehicles.some(v => v.latest_reading) && <div className="map-empty">Koi location nahi mili. Simulator ya phone tracker chalayein.</div>}
+      </section>
+      <aside className="cc-side">
+        <div className="panel glow"><h3>FLEET OVERVIEW</h3>
+          <div className="kv"><span>Active</span><b className="c-active">{counts.active}</b></div>
+          <div className="kv"><span>Idle</span><b className="c-idle">{counts.idle}</b></div>
+          <div className="kv"><span>Maintenance</span><b className="c-maint">{counts.maint}</b></div>
+          <div className="kv"><span>Offline</span><b className="c-offline">{counts.offline}</b></div>
+        </div>
+        <div className="panel glow"><h3>REAL-TIME METRICS</h3>
+          <small className="lbl">Average Speed</small><div className="big-num">{fmt(avgSpeed, 0)} <u>km/h</u></div>
+          {speeds.length > 1 ? <Sparkline values={speeds} /> : <p className="empty">Readings aane par graph dikhega.</p>}
+          <div className="two"><div><small className="lbl">Max Speed</small><b>{fmt(maxSpeed, 0)} km/h</b></div><div><small className="lbl">Distance (recent)</small><b>{fmt(distanceKm, 1)} km</b></div></div>
+        </div>
+        <div className="panel glow list"><h3>ACTIVE VEHICLES LIST</h3>
+          <div className="vhead"><span>Vehicle</span><span>Speed (km/h)</span></div>
+          <div className="vscroll">{listSorted.map(v => { const st = statusMap[v.id], r = v.latest_reading; return <button key={v.id} className={`vrow ${focus === v.vehicle_number ? 'sel' : ''}`} onClick={() => setSelected(v.vehicle_number)}>
+            <div><b>{v.vehicle_number}</b><small>{v.vehicle_type}</small></div>
+            <div className="vright"><b>{r?.speed_kmph == null ? '—' : fmt(r.speed_kmph, 0)}</b><span className={`spill ${st}`}>{LABELS[st]}</span></div></button> })}
+            {!vehicles.length && <p className="empty">No vehicles. Vehicles tab me add karein.</p>}</div>
+        </div>
+      </aside>
+      <section className="cc-trip panel glow">
+        <div className="trip-head"><h3>TRIP HISTORY &amp; GPS STATUS</h3>{focusVehicle && <span className={`spill ${statusMap[focusVehicle.id]}`}>{statusMap[focusVehicle.id] === 'offline' ? 'OFFLINE' : 'ONLINE'}</span>}</div>
+        {focusVehicle ? <>
+          <div className="trip-title"><div className="trip-ico"><Truck size={18} /></div><div><b>{focusVehicle.vehicle_number}</b><small>{focusVehicle.driver_name} · {focusMins == null ? 'No GPS data yet' : `Last update ${agoText(focusMins)}`}</small></div></div>
+          {trail.length > 1 ? <TripChart points={trail} /> : <p className="empty">Is vehicle ki 2 se kam readings hain. Simulator ya phone tracker chalayein.</p>}
+        </> : <p className="empty">Koi vehicle nahi mila.</p>}
+      </section>
+    </div>}
 
-      {tab === 'overview' && <>
-        <section className="cards">{cards.map(c => <div className="metric" key={c.label}><div className="metric-top"><span>{c.label}</span><c.icon size={19}/></div><strong>{c.value}</strong><small>Latest database snapshot</small></div>)}</section>
-        <section className="content-grid">
-          <div className="panel wide"><div className="panel-head"><div><h2>Vehicle fleet</h2><p>Registered vehicles and latest telemetry</p></div><span className="pill">SIMULATED DATA</span></div>
-            <div className="table-wrap"><table><thead><tr><th>Vehicle</th><th>Driver</th><th>Status</th><th>Speed</th><th>Temperature</th><th>Location</th></tr></thead>
-              <tbody>{vehicles.map(v => { const r = v.latest_reading; return <tr key={v.id}><td><b>{v.vehicle_number}</b><small>{v.vehicle_type}</small></td><td>{v.driver_name}</td><td><span className={`status ${v.status.toLowerCase()}`}>{v.status}</span></td><td>{r ? (r.speed_kmph == null ? '—' : `${num(r.speed_kmph)} km/h`) : '—'}</td><td>{r ? (r.temperature_c == null ? '—' : `${num(r.temperature_c)}°C`) : '—'}</td><td>{r ? <a target="_blank" rel="noreferrer" href={`https://www.openstreetmap.org/?mlat=${r.latitude}&mlon=${r.longitude}#map=14/${r.latitude}/${r.longitude}`}><MapPin size={13}/> Map <ExternalLink size={12}/></a> : 'Waiting'}</td></tr> })}</tbody>
-            </table>{vehicles.length === 0 && <p className="empty">No vehicles yet. Go to Vehicles tab and add one.</p>}</div>
-          </div>
-          <div className="panel"><div className="panel-head"><div><h2>Fuel efficiency</h2><p>Recent simulated readings</p></div><Fuel size={18}/></div>
-            {latest.length ? <Line data={chartData} options={{ responsive: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: false } } }}/> : <p className="empty">Run simulator to generate readings.</p>}
-          </div>
-        </section>
-        <section className="content-grid lower">
-          <div className="panel"><div className="panel-head"><div><h2>Recent alerts</h2><p>Open alerts only</p></div><button className="link" onClick={() => setTab('alerts')}>View all</button></div>
-            {alerts.filter(a => !a.resolved).slice(0, 6).map(a => <AlertRow key={a.id} a={a}/>)}
-            {!alerts.some(a => !a.resolved) && <p className="empty">No open alerts.</p>}
-          </div>
-          <div className="panel"><div className="panel-head"><div><h2>Maintenance planner</h2><p>Scheduled service records</p></div><button className="link" onClick={() => setTab('maintenance')}>Manage</button></div>
-            {maintenance.slice(0, 5).map(m => <div className="maintenance-row" key={m.id}><div className="wrench-icon"><Wrench size={16}/></div><div><b>{m.vehicle_number}</b><p>{m.description}</p><small>{m.maintenance_date} · {m.status}</small></div></div>)}
-            {!maintenance.length && <p className="empty">No maintenance records.</p>}
-          </div>
-        </section>
-      </>}
-
+    <main className="page">
       {tab === 'vehicles' && <>
-        <div className="panel formpanel"><div className="panel-head"><div><h2>Add vehicle</h2><p>Naya vehicle fleet me register karein</p></div><Plus size={18}/></div>
+        <div className="panel formpanel"><div className="panel-head"><div><h2>Add vehicle</h2><p>Naya vehicle fleet me register karein</p></div><Plus size={18} /></div>
           <form className="form" onSubmit={addVehicle}>
-            <label>Vehicle number<input required placeholder="MP04XY1234" value={vForm.vehicle_number} onChange={e => setVForm({ ...vForm, vehicle_number: e.target.value })}/></label>
+            <label>Vehicle number<input required placeholder="MP04XY1234" value={vForm.vehicle_number} onChange={e => setVForm({ ...vForm, vehicle_number: e.target.value })} /></label>
             <label>Type<select value={vForm.vehicle_type} onChange={e => setVForm({ ...vForm, vehicle_type: e.target.value })}><option>Refrigerated Truck</option><option>Cargo Truck</option><option>Delivery Van</option><option>Container Truck</option></select></label>
-            <label>Driver name<input placeholder="Driver name" value={vForm.driver_name} onChange={e => setVForm({ ...vForm, driver_name: e.target.value })}/></label>
-            <button className="primary" type="submit"><Plus size={15}/> Add vehicle</button>
+            <label>Driver name<input placeholder="Driver name" value={vForm.driver_name} onChange={e => setVForm({ ...vForm, driver_name: e.target.value })} /></label>
+            <button className="primary" type="submit"><Plus size={15} /> Add vehicle</button>
           </form>
         </div>
         <div className="panel"><div className="panel-head"><div><h2>All vehicles ({vehicles.length})</h2><p>Simulator sirf vehicle id 1-4 ke liye data bhejta hai</p></div></div>
           <div className="table-wrap"><table><thead><tr><th>ID</th><th>Vehicle</th><th>Driver</th><th>Status</th><th>Last speed</th><th>Last temp</th><th>Actions</th></tr></thead>
-            <tbody>{vehicles.map(v => { const r = v.latest_reading; return <tr key={v.id}><td>{v.id}</td><td><b>{v.vehicle_number}</b><small>{v.vehicle_type}</small></td><td>{v.driver_name}</td><td><span className={`status ${v.status.toLowerCase()}`}>{v.status}</span></td><td>{r ? (r.speed_kmph == null ? '—' : `${num(r.speed_kmph)} km/h`) : '—'}</td><td>{r ? (r.temperature_c == null ? '—' : `${num(r.temperature_c)}°C`) : '—'}</td><td className="actions"><button className="mini" onClick={() => toggleVehicle(v)}><Power size={13}/> {v.status === 'Active' ? 'Deactivate' : 'Activate'}</button><button className="mini danger" onClick={() => deleteVehicle(v)}><Trash2 size={13}/> Delete</button></td></tr> })}</tbody>
+            <tbody>{vehicles.map(v => { const r = v.latest_reading, st = statusMap[v.id]; return <tr key={v.id}><td>{v.id}</td><td><b>{v.vehicle_number}</b><small>{v.vehicle_type}</small></td><td>{v.driver_name}</td><td><span className={`spill ${st}`}>{LABELS[st]}</span></td><td>{r ? `${fmt(r.speed_kmph)} km/h` : '—'}</td><td>{r?.temperature_c == null ? '—' : `${fmt(r.temperature_c)}°C`}</td><td className="actions"><button className="mini" onClick={() => toggleVehicle(v)}><Power size={13} /> {v.status === 'Active' ? 'Deactivate' : 'Activate'}</button><button className="mini danger" onClick={() => deleteVehicle(v)}><Trash2 size={13} /> Delete</button></td></tr> })}</tbody>
           </table>{vehicles.length === 0 && <p className="empty">No vehicles yet.</p>}</div>
         </div>
       </>}
 
       {tab === 'tracking' && <>
-        <div className="panel formpanel"><div className="panel-head"><div><h2>Vehicle number se track karein</h2><p>Number daalein aur map par us vehicle ki location aur route dekhein</p></div><MapPin size={18}/></div>
-          <form className="searchbar" onSubmit={doSearch}>
-            <input list="vlist" placeholder="MP04AB1234" value={search} onChange={e => setSearch(e.target.value.toUpperCase())}/>
-            <datalist id="vlist">{vehicles.map(v => <option key={v.id} value={v.vehicle_number}/>)}</datalist>
-            <button className="primary" type="submit"><MapPin size={15}/> Track</button>
-            {selected && <button type="button" className="mini" onClick={clearSearch}>Show all vehicles</button>}
+        <div className="panel formpanel"><div className="panel-head"><div><h2>Vehicle number se track karein</h2><p>Number daalein aur map par us vehicle ki location aur route dekhein</p></div><MapPin size={18} /></div>
+          <form className="searchbar" onSubmit={e => { e.preventDefault(); pickVehicle(search) }}>
+            <input list="vlist2" placeholder="MP04AB1234" value={search} onChange={e => setSearch(e.target.value.toUpperCase())} />
+            <datalist id="vlist2">{vehicles.map(v => <option key={v.id} value={v.vehicle_number} />)}</datalist>
+            <button className="primary" type="submit"><MapPin size={15} /> Track</button>
+            {selected && <button type="button" className="mini" onClick={() => { setSearch(''); setSelected('') }}>Show all vehicles</button>}
           </form>
-          <div className="phonebox"><b>Real GPS (phone se):</b> driver ke phone par ye link kholein, vehicle number daalein aur Start dabayein:<br/><a href={trackerUrl} target="_blank" rel="noreferrer">{trackerUrl}</a> <button className="mini" onClick={() => { navigator.clipboard?.writeText(trackerUrl); flash('Link copy ho gaya') }}>Copy link</button></div>
+          <div className="phonebox"><b>Real GPS (phone se):</b> driver ke phone par ye link kholein, vehicle number daalein aur Start dabayein:<br /><a href={trackerUrl} target="_blank" rel="noreferrer">{trackerUrl}</a> <button className="mini" onClick={() => { navigator.clipboard?.writeText(trackerUrl); flash('Link copy ho gaya') }}>Copy link</button></div>
         </div>
-        <div className="panel"><div className="panel-head"><div><h2>{selected ? `Tracking: ${selected}` : 'Fleet map'}</h2><p>{selected ? `Neeli line = pichla route (${trail.length} points). Marker par click karein.` : 'Green = cargo temperature normal, red = 10°C se upar. Marker par click karein.'}</p></div><span className="pill">{selected ? 'LIVE' : 'SIMULATED + PHONE GPS'}</span></div>
-          <TrackingMap vehicles={vehicles} selected={selected} trail={trail}/>
+        <div className="panel"><div className="panel-head"><div><h2>{selected ? `Tracking: ${selected}` : 'Fleet map'}</h2><p>{selected ? `Glow line = pichla route (${trail.length} points). Marker par click karein.` : 'Sab vehicles ka live map. Marker par click karein.'}</p></div><span className="pill">{selected ? 'LIVE' : 'SIMULATED + PHONE GPS'}</span></div>
+          <FleetMap vehicles={vehicles} trails={selected ? { [selected]: trail } : trailsByVehicle} selected={selected} onlySelected statusMap={statusMap} onSelect={setSelected} />
           {!vehicles.some(v => v.latest_reading) && <p className="empty">Koi location nahi mili. Simulator ya phone tracker chalayein.</p>}
         </div>
       </>}
 
       {tab === 'alerts' && <div className="panel"><div className="panel-head"><div><h2>Alerts ({shownAlerts.length})</h2><p>Resolve karne par alert open count se hat jata hai</p></div>
-        <div className="toolbar"><select value={alertFilter} onChange={e => setAlertFilter(e.target.value)}><option value="open">Open only</option><option value="all">All</option></select><button className="mini" onClick={resolveAll} disabled={!dashboard.open_alerts}><Check size={13}/> Resolve all</button></div></div>
-        {shownAlerts.map(a => <AlertRow key={a.id} a={a} action/>)}
+        <div className="toolbar"><select value={alertFilter} onChange={e => setAlertFilter(e.target.value)}><option value="open">Open only</option><option value="all">All</option></select><button className="mini" onClick={resolveAll} disabled={!openAlerts}><Check size={13} /> Resolve all</button></div></div>
+        {shownAlerts.map(a => <AlertRow key={a.id} a={a} onResolve={resolveAlert} />)}
         {!shownAlerts.length && <p className="empty">Koi alert nahi hai.</p>}
       </div>}
 
       {tab === 'maintenance' && <>
-        <div className="panel formpanel"><div className="panel-head"><div><h2>Schedule maintenance</h2><p>Vehicle ki service record karein</p></div><Plus size={18}/></div>
+        <div className="panel formpanel"><div className="panel-head"><div><h2>Schedule maintenance</h2><p>Vehicle ki service record karein</p></div><Plus size={18} /></div>
           <form className="form" onSubmit={addMaintenance}>
             <label>Vehicle<select required value={mForm.vehicle_id} onChange={e => setMForm({ ...mForm, vehicle_id: e.target.value })}>{vehicles.map(v => <option key={v.id} value={v.id}>{v.vehicle_number}</option>)}</select></label>
-            <label>Description<input required placeholder="Oil change, tyre check..." value={mForm.description} onChange={e => setMForm({ ...mForm, description: e.target.value })}/></label>
-            <label>Date<input type="date" required value={mForm.maintenance_date} onChange={e => setMForm({ ...mForm, maintenance_date: e.target.value })}/></label>
-            <button className="primary" type="submit" disabled={!vehicles.length}><Plus size={15}/> Schedule</button>
+            <label>Description<input required placeholder="Oil change, tyre check..." value={mForm.description} onChange={e => setMForm({ ...mForm, description: e.target.value })} /></label>
+            <label>Date<input type="date" required value={mForm.maintenance_date} onChange={e => setMForm({ ...mForm, maintenance_date: e.target.value })} /></label>
+            <button className="primary" type="submit" disabled={!vehicles.length}><Plus size={15} /> Schedule</button>
           </form>
         </div>
-        <div className="panel"><div className="panel-head"><div><h2>Service records ({maintenance.length})</h2><p>Complete ya delete karein</p></div></div>
-          {maintenance.map(m => <div className="maintenance-row" key={m.id}><div className="wrench-icon"><Wrench size={16}/></div><div><b>{m.vehicle_number}</b><p>{m.description}</p><small>{m.maintenance_date}</small></div><span className={`status ${m.status === 'Completed' ? 'active' : 'inactive'}`}>{m.status}</span>{m.status !== 'Completed' && <button className="mini" onClick={() => completeMaintenance(m)}><Check size={13}/> Complete</button>}<button className="mini danger" onClick={() => deleteMaintenance(m)}><Trash2 size={13}/></button></div>)}
+        <div className="panel"><div className="panel-head"><div><h2>Service records ({maintenance.length})</h2><p>Complete ya delete karein. Aaj ya pehle ki pending service wala vehicle "Maintenance" status me dikhta hai.</p></div></div>
+          {maintenance.map(m => <div className="maintenance-row" key={m.id}><div className="wrench-icon"><Wrench size={16} /></div><div><b>{m.vehicle_number}</b><p>{m.description}</p><small>{m.maintenance_date}</small></div><span className={`spill ${m.status === 'Completed' ? 'active' : 'maint'}`}>{m.status.toUpperCase()}</span>{m.status !== 'Completed' && <button className="mini" onClick={() => completeMaintenance(m)}><Check size={13} /> Complete</button>}<button className="mini danger" onClick={() => deleteMaintenance(m)}><Trash2 size={13} /></button></div>)}
           {!maintenance.length && <p className="empty">No maintenance records.</p>}
         </div>
       </>}
-      <footer>Smart Fleet Management for Logistics · Academic software prototype · Sensor data is simulated</footer>
     </main>
+    <footer>IoT Fleet Manager · Smart Fleet Management for Logistics · Academic prototype · Sensor data is simulated</footer>
   </div>
 }
 
 export default function Root() {
   const [hash, setHash] = useState(window.location.hash)
   useEffect(() => { const f = () => setHash(window.location.hash); window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f) }, [])
-  return hash.startsWith('#/tracker') ? <Tracker/> : <Dashboard/>
+  return hash.startsWith('#/tracker') ? <Tracker /> : <Dashboard />
 }
