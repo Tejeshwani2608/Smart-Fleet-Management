@@ -84,6 +84,7 @@ footer{text-align:center;color:#4d6b80;font-size:11px;padding:20px 0 10px}
 
 /* ---------- map markers ---------- */
 .leaflet-container{background:#091525;font-family:'DM Sans',sans-serif}
+.dark-tiles{filter:invert(1) hue-rotate(190deg) brightness(.78) contrast(.95) saturate(.55)}
 .vm-wrap{background:none!important;border:0!important}
 .vm{position:relative;width:30px;height:30px}
 .vm-ico{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;color:#04202b;background:var(--c,#22d3ee);box-shadow:0 0 0 3px #0a1626,0 0 16px var(--c,#22d3ee),0 0 30px var(--c,#22d3ee)}

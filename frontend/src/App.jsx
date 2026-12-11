@@ -48,7 +48,7 @@ function FleetMap({ vehicles, trails, selected, onlySelected, onSelect, statusMa
   useEffect(() => {
     map.current = L.map(el.current, { zoomControl: false }).setView([23.25, 77.41], 12)
     L.control.zoom({ position: 'topleft' }).addTo(map.current)
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap © CARTO' }).addTo(map.current)
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, className: 'dark-tiles', attribution: '© OpenStreetMap contributors' }).addTo(map.current)
     layer.current = L.layerGroup().addTo(map.current)
     return () => { map.current.remove(); map.current = null }
   }, [])
