@@ -262,6 +262,9 @@ function Dashboard() {
   const openAlerts = dashboard.open_alerts || 0
   const listSorted = [...vehicles].sort((a, b) => ['active', 'idle', 'maint', 'offline'].indexOf(statusMap[a.id]) - ['active', 'idle', 'maint', 'offline'].indexOf(statusMap[b.id]))
   const focusMins = focusVehicle?.latest_reading ? minsAgo(focusVehicle.latest_reading.recorded_at) : null
+  const focusV = focusVehicle, focusR = focusVehicle?.latest_reading
+  const lastAt = focusR ? toDate(focusR.recorded_at) : null
+  const connected = !!lastAt && Date.now() - lastAt.getTime() < 45000 && focusV?.status === 'Active'
 
   return <div className="app">
     <header className="cc-top">
@@ -293,6 +296,14 @@ function Dashboard() {
           <small className="lbl">Average Speed</small><div className="big-num">{fmt(avgSpeed, 0)} <u>km/h</u></div>
           {speeds.length > 1 ? <Sparkline values={speeds} /> : <p className="empty">Readings aane par graph dikhega.</p>}
           <div className="two"><div><small className="lbl">Max Speed</small><b>{fmt(maxSpeed, 0)} km/h</b></div><div><small className="lbl">Distance (recent)</small><b>{fmt(distanceKm, 1)} km</b></div></div>
+        </div>
+        <div className="panel glow"><h3>SENSOR NODE {focusV ? `· ${focusV.vehicle_number}` : ''}</h3>
+          {!focusR ? <p className="empty">Is vehicle ka koi reading nahi.</p> : <>
+            <div className="kv"><span>Connection</span><b className={connected ? 'c-active' : 'c-offline'}>{connected ? 'LIVE' : 'NO SIGNAL'}</b></div>
+            <div className="kv"><span>Cargo temp</span><b>{focusR.temperature_c == null ? '—' : `${fmt(focusR.temperature_c)}°C`}</b></div>
+            <div className="kv"><span>Humidity</span><b>{focusR.humidity_pct == null ? '—' : `${fmt(focusR.humidity_pct, 0)}%`}</b></div>
+            <div className="kv"><span>Fuel level</span><b>{focusR.fuel_level_pct == null ? '—' : `${fmt(focusR.fuel_level_pct, 0)}%`}</b></div>
+            <div className="kv"><span>Obstacle distance</span><b>{focusR.distance_cm == null ? '—' : `${fmt(focusR.distance_cm, 0)} cm`}</b></div></>}
         </div>
         <div className="panel glow list"><h3>ACTIVE VEHICLES LIST</h3>
           <div className="vhead"><span>Vehicle</span><span>Speed (km/h)</span></div>

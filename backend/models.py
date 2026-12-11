@@ -26,6 +26,8 @@ class SensorReading(db.Model):
     humidity_pct = db.Column(db.Float, default=50)
     fuel_kmpl = db.Column(db.Float, default=8)
     engine_temp_c = db.Column(db.Float, default=85)
+    fuel_level_pct = db.Column(db.Float, nullable=True)   # tank level from a fuel-level sensor
+    distance_cm = db.Column(db.Float, nullable=True)      # ultrasonic / proximity sensor
     recorded_at = db.Column(db.DateTime(timezone=True), default=utcnow)
     vehicle = db.relationship("Vehicle", backref=db.backref("readings", lazy=True))
 

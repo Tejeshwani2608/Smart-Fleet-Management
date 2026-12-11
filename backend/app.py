@@ -14,8 +14,18 @@ CORS(app, origins=origins.split(","))
 db.init_app(app)
 
 # Create tables on startup so it also works under gunicorn (deployment).
+def ensure_columns():
+    """Add columns introduced after the first deployment (create_all never alters existing tables)."""
+    from sqlalchemy import inspect, text
+    have = {c["name"] for c in inspect(db.engine).get_columns("sensor_readings")}
+    for col in ("fuel_level_pct", "distance_cm"):
+        if col not in have:
+            db.session.execute(text(f"ALTER TABLE sensor_readings ADD COLUMN {col} FLOAT"))
+    db.session.commit()
+
 with app.app_context():
     db.create_all()
+    ensure_columns()
 
 def reading_json(r):
     return {
@@ -25,6 +35,7 @@ def reading_json(r):
         "speed_kmph": r.speed_kmph, "temperature_c": r.temperature_c,
         "humidity_pct": r.humidity_pct, "fuel_kmpl": r.fuel_kmpl,
         "engine_temp_c": r.engine_temp_c,
+        "fuel_level_pct": r.fuel_level_pct, "distance_cm": r.distance_cm,
         "recorded_at": r.recorded_at.isoformat() if r.recorded_at else None
     }
 
@@ -96,6 +107,9 @@ def add_reading():
             fuel_kmpl=parse_number(data, "fuel_kmpl", 8, minimum=0, maximum=100),
             engine_temp_c=parse_number(data, "engine_temp_c", 85, minimum=-40, maximum=300),
         )
+        # optional sensors: stored as NULL when the device does not send them
+        for key, hi in (("fuel_level_pct", 100), ("distance_cm", 1000)):
+            values[key] = parse_number(data, key, minimum=0, maximum=hi) if data.get(key) is not None else None
     except (TypeError, ValueError) as exc:
         message = str(exc) if "must be" in str(exc) else "vehicle_id must be an integer"
         return jsonify({"error": message}), 400
@@ -109,6 +123,12 @@ def add_reading():
     if r.temperature_c > 10:
         created.append(Alert(vehicle_id=vehicle.id, alert_type="Cargo temperature",
                              severity="High", message=f"Cargo temperature is {r.temperature_c}°C"))
+    if r.fuel_level_pct is not None and r.fuel_level_pct < 15:
+        created.append(Alert(vehicle_id=vehicle.id, alert_type="Low fuel",
+                             severity="Medium", message=f"Fuel level is only {r.fuel_level_pct}%"))
+    if r.distance_cm is not None and r.distance_cm < 30:
+        created.append(Alert(vehicle_id=vehicle.id, alert_type="Obstacle too close",
+                             severity="High", message=f"Object detected only {r.distance_cm} cm from the vehicle"))
     if detect_anomaly(r):
         created.append(Alert(vehicle_id=vehicle.id, alert_type="Anomaly detected",
                              severity="Medium", message="Unusual vehicle reading detected; inspect vehicle."))

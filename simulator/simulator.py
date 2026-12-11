@@ -23,7 +23,9 @@ while True:
             "temperature_c": round(random.choice([random.uniform(2, 8), random.uniform(11, 14)]), 1),
             "humidity_pct": round(random.uniform(35, 75), 1),
             "fuel_kmpl": round(random.uniform(3, 12), 1),
-            "engine_temp_c": round(random.uniform(75, 115), 1)
+            "engine_temp_c": round(random.uniform(75, 115), 1),
+            "fuel_level_pct": round(random.uniform(10, 95), 1),
+            "distance_cm": round(random.uniform(20, 400), 1)
         }
         try:
             response = requests.post(API, json=payload, timeout=60)
