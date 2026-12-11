@@ -314,7 +314,7 @@ function Dashboard() {
         </div>
       </aside>
       <section className="cc-trip panel glow">
-        <div className="trip-head"><h3>TRIP HISTORY &amp; GPS STATUS</h3>{focusVehicle && <span className={`spill ${statusMap[focusVehicle.id]}`}>{statusMap[focusVehicle.id] === 'offline' ? 'OFFLINE' : 'ONLINE'}</span>}</div>
+        <div className="trip-head"><h3>TRIP HISTORY &amp; GPS STATUS</h3>{focusVehicle && <span className={`spill ${statusMap[focusVehicle.id]}`}>{statusMap[focusVehicle.id] === 'offline' || (focusMins != null && focusMins > 10) ? 'OFFLINE' : 'ONLINE'}</span>}</div>
         {focusVehicle ? <>
           <div className="trip-title"><div className="trip-ico"><Truck size={18} /></div><div><b>{focusVehicle.vehicle_number}</b><small>{focusVehicle.driver_name} · {focusMins == null ? 'No GPS data yet' : `Last update ${agoText(focusMins)}`}</small></div></div>
           {trail.length > 1 ? <TripChart points={trail} /> : <p className="empty">Is vehicle ki 2 se kam readings hain. Simulator ya phone tracker chalayein.</p>}
