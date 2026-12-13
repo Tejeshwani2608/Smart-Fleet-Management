@@ -75,16 +75,36 @@ void loop() {
                 ",\"fuel_level_pct\":" + String(fuelLevel, 1) +
                 ",\"distance_cm\":" + String(distance, 1) + "}";
 
-  WiFiClientSecure client;
-  client.setInsecure();                 // demo only: skips certificate check
-  HTTPClient http;
-  http.setTimeout(60000);               // Render free tier may need time to wake up
-  if (http.begin(client, API_URL)) {
-    http.addHeader("Content-Type", "application/json");
-    int code = http.POST(body);
-    Serial.printf("POST %d  %s\n", code, body.c_str());
-    digitalWrite(LED_PIN, (code == 201 || code == 200) ? HIGH : LOW);
-    http.end();
+  // Wokwi's virtual Wi-Fi sometimes drops a TLS connection (HTTP code -1), so retry a few times.
+  bool sent = false;
+  for (int attempt = 1; attempt <= 3 && !sent; attempt++) {
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("Wi-Fi lost, reconnecting...");
+      WiFi.reconnect();
+      delay(2000);
+    }
+    WiFiClientSecure client;
+    client.setInsecure();               // demo only: skips certificate check
+    client.setTimeout(20);              // seconds
+    HTTPClient http;
+    http.setReuse(false);
+    http.setConnectTimeout(20000);
+    http.setTimeout(60000);             // Render free tier may need time to wake up
+    int code = -1;
+    if (http.begin(client, API_URL)) {
+      http.addHeader("Content-Type", "application/json");
+      code = http.POST(body);
+      http.end();
+    }
+    if (code == 201 || code == 200) {
+      sent = true;
+      Serial.printf("POST %d OK  %s\n", code, body.c_str());
+    } else {
+      Serial.printf("POST failed (code %d: %s), attempt %d of 3\n", code, HTTPClient::errorToString(code).c_str(), attempt);
+      client.stop();
+      delay(2000);
+    }
   }
+  digitalWrite(LED_PIN, sent ? HIGH : LOW);
   delay(5000);
 }
