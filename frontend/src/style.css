@@ -185,3 +185,5 @@ td b{color:#e6f6ff}td small{display:block;color:var(--muted);margin-top:3px;font
   .toolbar{flex-wrap:wrap}
   .alert-row,.maintenance-row{flex-wrap:wrap}
 }
+.intel .kv{padding:4px 0}
+.intel .kv b{text-align:right;word-break:break-word}

@@ -265,6 +265,9 @@ function Dashboard() {
   const focusV = focusVehicle, focusR = focusVehicle?.latest_reading
   const lastAt = focusR ? toDate(focusR.recorded_at) : null
   const connected = !!lastAt && Date.now() - lastAt.getTime() < 45000 && focusV?.status === 'Active'
+  const focusPts = focusVehicle ? (trailsByVehicle[focusVehicle.vehicle_number] || []) : []
+  const focusKm = focusPts.slice(1).reduce((t, p, i) => { const d = haversine(focusPts[i], p); return d < 5 ? t + d : t }, 0)
+  const focusAlerts = focusVehicle ? alerts.filter(a => !a.resolved && a.vehicle_id === focusVehicle.id).length : 0
 
   return <div className="app">
     <header className="cc-top">
@@ -297,13 +300,25 @@ function Dashboard() {
           {speeds.length > 1 ? <Sparkline values={speeds} /> : <p className="empty">Readings aane par graph dikhega.</p>}
           <div className="two"><div><small className="lbl">Max Speed</small><b>{fmt(maxSpeed, 0)} km/h</b></div><div><small className="lbl">Distance (recent)</small><b>{fmt(distanceKm, 1)} km</b></div></div>
         </div>
-        <div className="panel glow"><h3>SENSOR NODE {focusV ? `· ${focusV.vehicle_number}` : ''}</h3>
-          {!focusR ? <p className="empty">Is vehicle ka koi reading nahi.</p> : <>
-            <div className="kv"><span>Connection</span><b className={connected ? 'c-active' : 'c-offline'}>{connected ? 'LIVE' : 'NO SIGNAL'}</b></div>
-            <div className="kv"><span>Cargo temp</span><b>{focusR.temperature_c == null ? '—' : `${fmt(focusR.temperature_c)}°C`}</b></div>
-            <div className="kv"><span>Humidity</span><b>{focusR.humidity_pct == null ? '—' : `${fmt(focusR.humidity_pct, 0)}%`}</b></div>
-            <div className="kv"><span>Fuel level</span><b>{focusR.fuel_level_pct == null ? '—' : `${fmt(focusR.fuel_level_pct, 0)}%`}</b></div>
-            <div className="kv"><span>Obstacle distance</span><b>{focusR.distance_cm == null ? '—' : `${fmt(focusR.distance_cm, 0)} cm`}</b></div></>}
+        <div className="panel glow intel"><h3>VEHICLE INTELLIGENCE {focusV ? `· ${focusV.vehicle_number}` : ''}</h3>
+          {!focusV ? <p className="empty">Vehicle search karein ya list se chunein.</p> : <>
+            <div className="kv"><span>Registration</span><b>{focusV.vehicle_number}</b></div>
+            <div className="kv"><span>Driver</span><b>{focusV.driver_name || '—'}</b></div>
+            <div className="kv"><span>Vehicle type</span><b>{focusV.vehicle_type}</b></div>
+            <div className="kv"><span>Status</span><b className={`c-${statusMap[focusV.id]}`}>{LABELS[statusMap[focusV.id]]}</b></div>
+            {!focusR ? <p className="empty">Is vehicle ka koi reading nahi.</p> : <>
+              <div className="kv"><span>Sensor node</span><b className={connected ? 'c-active' : 'c-offline'}>{connected ? 'LIVE' : 'NO SIGNAL'}</b></div>
+              <div className="kv"><span>Speed</span><b>{fmt(focusR.speed_kmph, 0)} km/h</b></div>
+              <div className="kv"><span>Cargo temp</span><b>{focusR.temperature_c == null ? '—' : `${fmt(focusR.temperature_c)}°C`}</b></div>
+              <div className="kv"><span>Humidity</span><b>{focusR.humidity_pct == null ? '—' : `${fmt(focusR.humidity_pct, 0)}%`}</b></div>
+              <div className="kv"><span>Fuel level</span><b>{focusR.fuel_level_pct == null ? '—' : `${fmt(focusR.fuel_level_pct, 0)}%`}</b></div>
+              <div className="kv"><span>Engine temp</span><b>{focusR.engine_temp_c == null ? '—' : `${fmt(focusR.engine_temp_c, 0)}°C`}</b></div>
+              <div className="kv"><span>Obstacle distance</span><b>{focusR.distance_cm == null ? '—' : `${fmt(focusR.distance_cm, 0)} cm`}</b></div>
+              <div className="kv"><span>GPS</span><b>{fmt(focusR.latitude, 5)}, {fmt(focusR.longitude, 5)}</b></div>
+              <div className="kv"><span>Last updated</span><b>{lastAt ? lastAt.toLocaleTimeString() : '—'}</b></div></>}
+            <div className="kv"><span>Distance travelled</span><b>{fmt(focusKm, 1)} km</b></div>
+            <div className="kv"><span>Maintenance</span><b className={maintSet.has(focusV.id) ? 'c-maint' : 'c-active'}>{maintSet.has(focusV.id) ? 'DUE' : 'OK'}</b></div>
+            <div className="kv"><span>Active alerts</span><b className={focusAlerts ? 'c-offline' : 'c-active'}>{focusAlerts}</b></div></>}
         </div>
         <div className="panel glow list"><h3>ACTIVE VEHICLES LIST</h3>
           <div className="vhead"><span>Vehicle</span><span>Speed (km/h)</span></div>
