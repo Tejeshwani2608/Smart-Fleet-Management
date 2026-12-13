@@ -4,7 +4,7 @@
 // POT 2   -> engine temperature (60-120 C)
 // POT 3   -> fuel level (0-100 %)
 // HC-SR04 -> distance to nearest obstacle (cm)
-// Data is POSTed as JSON to the Flask API every 5 seconds.
+// Data is POSTed as JSON to the Flask API every 8 seconds.
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -26,6 +26,8 @@ const char* WIFI_PASS = "";
 #define LED_PIN   2
 
 DHT dht(DHT_PIN, DHT22);
+WiFiClientSecure secureClient;          // one TLS client reused for every request (keep-alive)
+HTTPClient http;
 float lat = 23.2599, lon = 77.4126;    // start point (Bhopal)
 
 void setup() {
@@ -34,6 +36,11 @@ void setup() {
   pinMode(TRIG_PIN, OUTPUT);
   pinMode(ECHO_PIN, INPUT);
   dht.begin();
+  secureClient.setInsecure();           // demo only: skips certificate check
+  secureClient.setTimeout(20);          // seconds
+  http.setReuse(true);                  // keep the HTTPS connection open between readings
+  http.setConnectTimeout(20000);
+  http.setTimeout(60000);               // Render free tier may need time to wake up
   WiFi.begin(WIFI_SSID, WIFI_PASS, 6);
   Serial.print("Connecting to Wi-Fi");
   while (WiFi.status() != WL_CONNECTED) { delay(300); Serial.print("."); }
@@ -75,23 +82,17 @@ void loop() {
                 ",\"fuel_level_pct\":" + String(fuelLevel, 1) +
                 ",\"distance_cm\":" + String(distance, 1) + "}";
 
-  // Wokwi's virtual Wi-Fi sometimes drops a TLS connection (HTTP code -1), so retry a few times.
+  // Wokwi's virtual Wi-Fi sometimes refuses a new TLS connection (HTTP code -1), so reuse the
+  // connection, retry with a growing pause and reconnect Wi-Fi if it was lost.
   bool sent = false;
   for (int attempt = 1; attempt <= 3 && !sent; attempt++) {
     if (WiFi.status() != WL_CONNECTED) {
       Serial.println("Wi-Fi lost, reconnecting...");
       WiFi.reconnect();
-      delay(2000);
+      delay(3000);
     }
-    WiFiClientSecure client;
-    client.setInsecure();               // demo only: skips certificate check
-    client.setTimeout(20);              // seconds
-    HTTPClient http;
-    http.setReuse(false);
-    http.setConnectTimeout(20000);
-    http.setTimeout(60000);             // Render free tier may need time to wake up
     int code = -1;
-    if (http.begin(client, API_URL)) {
+    if (http.begin(secureClient, API_URL)) {
       http.addHeader("Content-Type", "application/json");
       code = http.POST(body);
       http.end();
@@ -100,11 +101,12 @@ void loop() {
       sent = true;
       Serial.printf("POST %d OK  %s\n", code, body.c_str());
     } else {
-      Serial.printf("POST failed (code %d: %s), attempt %d of 3\n", code, HTTPClient::errorToString(code).c_str(), attempt);
-      client.stop();
-      delay(2000);
+      Serial.printf("POST failed (code %d: %s), attempt %d of 3, free heap %u bytes\n",
+                    code, HTTPClient::errorToString(code).c_str(), attempt, (unsigned)ESP.getFreeHeap());
+      secureClient.stop();              // drop the broken connection
+      delay(3000 * attempt);            // wait 3 s, 6 s, 9 s before trying again
     }
   }
   digitalWrite(LED_PIN, sent ? HIGH : LOW);
-  delay(5000);
+  delay(8000);
 }
